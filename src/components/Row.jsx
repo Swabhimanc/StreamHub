@@ -1,10 +1,32 @@
 import { useRef, useState } from 'react'
 import MovieCard from './MovieCard.jsx'
 import { ChevronLeftIcon, ChevronRightIcon } from './icons.jsx'
+import { useLoadMoreSentinel } from '../hooks/useLoadMoreSentinel.js'
 
-export default function Row({ title, items, loading, error, onRetry, size }) {
+// Pass `hasMore` + `onLoadMore` to make the row load further pages as the
+// user scrolls it horizontally; without them it renders a fixed list.
+export default function Row({
+  title,
+  items,
+  loading,
+  error,
+  onRetry,
+  size,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
+}) {
   const railRef = useRef(null)
   const [showButtons, setShowButtons] = useState(false)
+  const canLoadMore = Boolean(onLoadMore) && hasMore && !loading && !error
+  const sentinelRef = useLoadMoreSentinel({
+    onLoadMore,
+    enabled: canLoadMore && !loadingMore && !loadMoreError,
+    rootRef: railRef,
+    // Start fetching roughly three cards before the end of the rail.
+    rootMargin: '0px 800px 0px 0px',
+  })
 
   const scrollBy = (dir) => {
     const rail = railRef.current
@@ -51,6 +73,9 @@ export default function Row({ title, items, loading, error, onRetry, size }) {
             : items && items.length > 0
               ? items.map((m) => <MovieCard key={m.key} media={m} size={size} />)
               : null}
+          {loadingMore && Array.from({ length: 3 }).map((_, i) => <CardSkeleton key={`more-${i}`} />)}
+          {loadMoreError && !loadingMore && <LoadMoreRetry onRetry={onLoadMore} />}
+          {canLoadMore && <div ref={sentinelRef} aria-hidden="true" className="w-px shrink-0" />}
         </div>
       </div>
 
@@ -66,6 +91,20 @@ function ErrorHint({ onRetry }) {
   return (
     <div className="px-1 py-2">
       <p className="text-sm text-red-400">Couldn't load this row. {onRetry && (<button onClick={onRetry} className="ml-1 font-semibold underline">Retry</button>)}</p>
+    </div>
+  )
+}
+
+function LoadMoreRetry({ onRetry }) {
+  return (
+    <div className="flex aspect-[2/3] w-[230px] shrink-0 flex-col items-center justify-center gap-3 rounded-lg border border-white/10 bg-surface p-4 text-center">
+      <p className="text-sm text-red-400">Couldn't load more.</p>
+      <button
+        onClick={onRetry}
+        className="rounded bg-white px-4 py-1.5 text-xs font-bold text-black hover:bg-cream"
+      >
+        Retry
+      </button>
     </div>
   )
 }

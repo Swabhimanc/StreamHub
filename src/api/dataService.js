@@ -15,47 +15,89 @@ export const isLive = () => hasApiKey()
 const today = () => new Date().toISOString().slice(0, 10)
 const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10)
 
-export async function getTrending(mediaType, country) {
-  if (!hasApiKey()) return mediaType ? getMockMedia().filter((m) => m.mediaType === mediaType) : getMockMedia()
-  if (country) return getCountryTrending(country, mediaType)
-  const raw = await api.list(mediaType ? `/trending/${mediaType}/week` : requests.trending)
-  return uniqueByKey(raw.map((r) => normalizeMedia(r, mediaType)))
+// ---------------------------------------------------------------------------
+// Paged fetchers. Each returns { items, hasMore } for one TMDB page so rows
+// and grids can keep loading as the user scrolls.
+// ---------------------------------------------------------------------------
+
+async function pathPage(path, page) {
+  const mediaType = path.includes('/tv') ? 'tv' : 'movie'
+  const { results, hasMore } = await api.page(path, page)
+  return { items: results.map((r) => normalizeMedia(r, mediaType)), hasMore }
+}
+
+async function trendingPage(mediaType, page) {
+  const { results, hasMore } = await api.page(
+    mediaType ? `/trending/${mediaType}/week` : requests.trending,
+    page
+  )
+  return { items: uniqueByKey(results.map((r) => normalizeMedia(r, mediaType))), hasMore }
 }
 
 // Discover content produced in a country (TMDB `with_origin_country`),
 // sorted by popularity — the closest country equivalent of "trending".
-async function getCountryTrending(country, mediaType) {
+async function countryTrendingPage(country, mediaType, page) {
   const types = mediaType ? [mediaType] : ['movie', 'tv']
-  const lists = await Promise.all(
+  const pages = await Promise.all(
     types.map((type) =>
-      api.list(`/discover/${type}`, {
+      api.page(`/discover/${type}`, page, {
         with_origin_country: country,
         sort_by: 'popularity.desc',
         include_adult: false,
       })
     )
   )
-  const all = lists.flatMap((raw, i) => raw.map((r) => normalizeMedia(r, types[i])))
-  return sortByPopularity(uniqueByKey(all))
+  const all = pages.flatMap((p, i) => p.results.map((r) => normalizeMedia(r, types[i])))
+  return { items: sortByPopularity(uniqueByKey(all)), hasMore: pages.some((p) => p.hasMore) }
 }
 
-async function discoverMedia(mediaType, country, params) {
-  if (!hasApiKey()) return getMockMedia().filter((m) => m.mediaType === mediaType)
-  const raw = await api.list(`/discover/${mediaType}`, {
+async function discoverPage(mediaType, country, params, page) {
+  const { results, hasMore } = await api.page(`/discover/${mediaType}`, page, {
     with_origin_country: country,
     include_adult: false,
     ...params,
   })
-  return raw.map((r) => normalizeMedia(r, mediaType))
+  return { items: results.map((r) => normalizeMedia(r, mediaType)), hasMore }
 }
 
-// Rows for the home page: [label, requestPath]
+const mockByType = (mediaType) => () =>
+  mediaType ? getMockMedia().filter((m) => m.mediaType === mediaType) : getMockMedia()
+
+// A row/grid source: `fetchPage(page)` resolves to { items, hasMore }.
+// Without an API key the mock catalog is served as a single page.
+function pagedSource(label, fetchLive, mock = () => mockRow(label)) {
+  return {
+    label,
+    fetchPage: (page = 1) => {
+      if (!hasApiKey()) return Promise.resolve({ items: page === 1 ? mock() : [], hasMore: false })
+      return fetchLive(page)
+    },
+  }
+}
+
+const trendingSource = (label, mediaType) =>
+  pagedSource(label, (page) => trendingPage(mediaType, page), mockByType(mediaType))
+const pathSource = (label, path) => pagedSource(label, (page) => pathPage(path, page))
+const countryTrendingSource = (label, country, mediaType) =>
+  pagedSource(label, (page) => countryTrendingPage(country, mediaType, page), mockByType(mediaType))
+const discoverSource = (label, mediaType, country, params) =>
+  pagedSource(label, (page) => discoverPage(mediaType, country, params, page), mockByType(mediaType))
+
+export async function getTrending(mediaType, country) {
+  if (!hasApiKey()) return mockByType(mediaType)()
+  const { items } = country
+    ? await countryTrendingPage(country, mediaType, 1)
+    : await trendingPage(mediaType, 1)
+  return items
+}
+
+// Rows for the home page.
 export const ROW_SOURCES = [
-  { label: 'Trending Now', fetch: () => getTrending() },
-  { label: 'Popular Movies', path: requests.popularMovies },
-  { label: 'Top Rated', path: requests.topRatedMovies },
-  { label: 'Popular Series', path: requests.popularTv },
-  { label: 'Now Playing', path: requests.nowPlaying },
+  trendingSource('Trending Now'),
+  pathSource('Popular Movies', requests.popularMovies),
+  pathSource('Top Rated', requests.topRatedMovies),
+  pathSource('Popular Series', requests.popularTv),
+  pathSource('Now Playing', requests.nowPlaying),
 ]
 
 // Country-filtered variants replace the global rows entirely when a
@@ -64,52 +106,66 @@ export function getRowSources(country) {
   if (!country) return ROW_SOURCES
   const name = countryName(country)
   return [
-    { label: `Popular in ${name}`, fetch: () => getCountryTrending(country) },
-    { label: `Popular Movies from ${name}`, fetch: () => discoverMedia('movie', country, { sort_by: 'popularity.desc' }) },
-    { label: `Top Rated Movies from ${name}`, fetch: () => discoverMedia('movie', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 200 }) },
-    { label: `Popular Series from ${name}`, fetch: () => discoverMedia('tv', country, { sort_by: 'popularity.desc' }) },
-    { label: `Top Rated Series from ${name}`, fetch: () => discoverMedia('tv', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 100 }) },
+    countryTrendingSource(`Popular in ${name}`, country),
+    discoverSource(`Popular Movies from ${name}`, 'movie', country, { sort_by: 'popularity.desc' }),
+    discoverSource(`Top Rated Movies from ${name}`, 'movie', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 200 }),
+    discoverSource(`Popular Series from ${name}`, 'tv', country, { sort_by: 'popularity.desc' }),
+    discoverSource(`Top Rated Series from ${name}`, 'tv', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 100 }),
   ]
 }
 
-export async function getRow({ label, path, fetch: customFetch }) {
-  if (customFetch) return customFetch()
-  if (!hasApiKey()) return mockRow(label)
-  const raw = await api.list(path)
-  return raw.map((r) => normalizeMedia(r, path.includes('/tv') ? 'tv' : 'movie'))
+// First page of a source, for callers that only need a fixed list.
+export async function getRow(source) {
+  const { items } = await source.fetchPage(1)
+  return items
 }
 
 export const MOVIES_ROW_SOURCES = [
-  { label: 'Trending Films', fetch: () => getTrending('movie') },
-  { label: 'Popular Movies', path: requests.popularMovies },
-  { label: 'Top Rated', path: requests.topRatedMovies },
-  { label: 'Now Playing', path: requests.nowPlaying },
+  trendingSource('Trending Films', 'movie'),
+  pathSource('Popular Movies', requests.popularMovies),
+  pathSource('Top Rated', requests.topRatedMovies),
+  pathSource('Now Playing', requests.nowPlaying),
 ]
 
 export function getMoviesRowSources(country) {
   if (!country) return MOVIES_ROW_SOURCES
   const name = countryName(country)
   return [
-    { label: `Popular Movies from ${name}`, fetch: () => discoverMedia('movie', country, { sort_by: 'popularity.desc' }) },
-    { label: `Top Rated Movies from ${name}`, fetch: () => discoverMedia('movie', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 200 }) },
-    { label: `New Movies from ${name}`, fetch: () => discoverMedia('movie', country, { 'primary_release_date.lte': today(), 'primary_release_date.gte': daysAgo(365), sort_by: 'popularity.desc' }) },
+    discoverSource(`Popular Movies from ${name}`, 'movie', country, { sort_by: 'popularity.desc' }),
+    discoverSource(`Top Rated Movies from ${name}`, 'movie', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 200 }),
+    discoverSource(`New Movies from ${name}`, 'movie', country, { 'primary_release_date.lte': today(), 'primary_release_date.gte': daysAgo(365), sort_by: 'popularity.desc' }),
   ]
 }
 
 export const SERIES_ROW_SOURCES = [
-  { label: 'Trending Series', fetch: () => getTrending('tv') },
-  { label: 'Popular Series', path: requests.popularTv },
-  { label: 'Top Rated Series', path: requests.topRatedTv },
+  trendingSource('Trending Series', 'tv'),
+  pathSource('Popular Series', requests.popularTv),
+  pathSource('Top Rated Series', requests.topRatedTv),
 ]
 
 export function getSeriesRowSources(country) {
   if (!country) return SERIES_ROW_SOURCES
   const name = countryName(country)
   return [
-    { label: `Popular Series from ${name}`, fetch: () => discoverMedia('tv', country, { sort_by: 'popularity.desc' }) },
-    { label: `Top Rated Series from ${name}`, fetch: () => discoverMedia('tv', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 100 }) },
-    { label: `New Series from ${name}`, fetch: () => discoverMedia('tv', country, { 'first_air_date.lte': today(), 'first_air_date.gte': daysAgo(365), sort_by: 'popularity.desc' }) },
+    discoverSource(`Popular Series from ${name}`, 'tv', country, { sort_by: 'popularity.desc' }),
+    discoverSource(`Top Rated Series from ${name}`, 'tv', country, { sort_by: 'vote_average.desc', 'vote_count.gte': 100 }),
+    discoverSource(`New Series from ${name}`, 'tv', country, { 'first_air_date.lte': today(), 'first_air_date.gte': daysAgo(365), sort_by: 'popularity.desc' }),
   ]
+}
+
+// The full catalog for one media type (optionally limited to a country),
+// used by the infinite "All Movies" / "All Series" grid.
+export function getCatalogSource(mediaType, country) {
+  const name = country ? countryName(country) : null
+  const noun = mediaType === 'tv' ? 'Series' : 'Movies'
+  return discoverSource(
+    name ? `All ${noun} from ${name}` : `All ${noun}`,
+    mediaType,
+    country || undefined,
+    // A vote floor keeps obscure regional daytime shows out of the global
+    // grid; it's lowered for a single country so small markets still fill it.
+    { sort_by: 'popularity.desc', 'vote_count.gte': country ? 10 : 50 }
+  )
 }
 
 export async function getGenres() {

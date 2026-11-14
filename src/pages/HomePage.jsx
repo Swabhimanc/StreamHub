@@ -1,7 +1,8 @@
 import { Fragment, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useData } from '../hooks/useData.js'
-import { getTrending, getRow, getRowSources, getRecommendationsForHistory } from '../api/dataService.js'
+import { usePagedData } from '../hooks/usePagedData.js'
+import { getTrending, getRowSources, getRecommendationsForHistory } from '../api/dataService.js'
 import { useApiKey } from '../context/ApiKeyContext.jsx'
 import { useHistory } from '../context/HistoryContext.jsx'
 import { usePreferences } from '../context/PreferencesContext.jsx'
@@ -46,14 +47,18 @@ export default function HomePage() {
 
 function HomeRow({ source }) {
   const { apiKey } = useApiKey()
-  const state = useData(() => getRow(source), [source.label, apiKey])
+  const state = usePagedData(source.fetchPage, [source.label, apiKey])
   return (
     <Row
       title={source.label}
-      items={state.data}
+      items={state.items}
       loading={state.loading}
       error={state.error}
       onRetry={state.retry}
+      hasMore={state.hasMore}
+      loadingMore={state.loadingMore}
+      loadMoreError={state.loadMoreError}
+      onLoadMore={state.loadMore}
     />
   )
 }

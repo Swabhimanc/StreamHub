@@ -57,15 +57,26 @@ export async function validateTmdbApiKey(value) {
   return res.ok
 }
 
+// TMDB refuses page numbers above 500 regardless of total_pages.
+const TMDB_MAX_PAGE = 500
+
+// Unrated titles (vote_average 0) have no provider streams — drop them
+// from browse surfaces. Search opts in via includeUnrated.
+const filterRated = (results, includeUnrated) =>
+  includeUnrated ? results || [] : (results || []).filter((item) => (item.vote_average || 0) > 0)
+
 export const api = {
-  // Unrated titles (vote_average 0) have no provider streams — drop them
-  // from browse surfaces. Search opts in via includeUnrated.
   list: (path, params, { includeUnrated = false } = {}) =>
-    request(path, params).then((r) =>
-      includeUnrated
-        ? r.results || []
-        : (r.results || []).filter((item) => (item.vote_average || 0) > 0)
-    ),
+    request(path, params).then((r) => filterRated(r.results, includeUnrated)),
+  // Paged variant for infinite scrolling: also reports whether another page exists.
+  page: (path, page = 1, params, { includeUnrated = false } = {}) =>
+    request(path, { ...params, page }).then((r) => {
+      const totalPages = Math.min(r.total_pages || 1, TMDB_MAX_PAGE)
+      return {
+        results: filterRated(r.results, includeUnrated),
+        hasMore: (r.page || page) < totalPages,
+      }
+    }),
   genres: () =>
     Promise.all([request(requests.genresMovie), request(requests.genresTv)]).then(
       ([movieGenres, tvGenres]) => {
